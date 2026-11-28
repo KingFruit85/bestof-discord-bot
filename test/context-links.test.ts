@@ -76,5 +76,33 @@ test('requires at least one link', () => {
 
 test('truncates very long junk in error messages', () => {
   const [error] = parseContextLinkInput('x'.repeat(500), opts).errors;
-  assert.ok(error!.length < 120);
+  assert.equal(error, `${'x'.repeat(79)}…: isn't a Discord message link`);
+});
+
+test('accepts exactly max distinct links', () => {
+  const { refs, errors } = parseContextLinkInput([1, 2, 3].map((n) => link(String(n))).join('\n'), opts);
+  assert.deepEqual(errors, []);
+  assert.equal(refs.length, 3);
+});
+
+test('duplicates do not count toward max', () => {
+  const { refs, errors } = parseContextLinkInput([1, 2, 3, 3].map((n) => link(String(n))).join('\n'), opts);
+  assert.deepEqual(errors, []);
+  assert.deepEqual(refs.map((r) => r.messageId), ['1', '2', '3']);
+});
+
+test('normalises leading zeros', () => {
+  const { refs, errors } = parseContextLinkInput(link('0' + NOMINATED), opts);
+  assert.deepEqual(refs, []);
+  assert.match(errors[0]!, /message being nominated/);
+  const dup = parseContextLinkInput(`${link('04000')} ${link('4000')}`, opts);
+  assert.deepEqual(dup.errors, []);
+  assert.deepEqual(dup.refs.map((r) => r.messageId), ['4000']);
+});
+
+test('does not split surrogate pairs when truncating', () => {
+  const [error] = parseContextLinkInput('😀'.repeat(100), opts).errors;
+  const display = error!.split(': ')[0]!;
+  assert.ok(display.endsWith('…'));
+  assert.ok(!/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/.test(error!));
 });

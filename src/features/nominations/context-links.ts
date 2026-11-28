@@ -23,7 +23,8 @@ export interface ContextLinkParseResult {
 const TOKEN_DISPLAY_MAX = 80;
 
 function display(token: string): string {
-  return token.length <= TOKEN_DISPLAY_MAX ? token : `${token.slice(0, TOKEN_DISPLAY_MAX - 1)}…`;
+  const chars = Array.from(token);
+  return chars.length <= TOKEN_DISPLAY_MAX ? token : `${chars.slice(0, TOKEN_DISPLAY_MAX - 1).join('')}…`;
 }
 
 /**
@@ -47,13 +48,17 @@ export function parseContextLinkInput(
       errors.push(`${display(token)}: isn't a Discord message link`);
     } else if (ref.guildId !== guildId) {
       errors.push(`${display(token)}: links must be from this server`);
-    } else if (ref.messageId === nominatedMessageId) {
-      errors.push(`${display(token)}: that's the message being nominated`);
-    } else if (BigInt(ref.messageId) > nominated) {
-      // Snowflake IDs start with their creation timestamp, so numeric order is time order.
-      errors.push(`${display(token)}: context must come before the nominated message`);
     } else {
-      byMessageId.set(ref.messageId, ref);
+      // Normalise via BigInt so leading zeros can't bypass the checks below.
+      const id = BigInt(ref.messageId);
+      if (id === nominated) {
+        errors.push(`${display(token)}: that's the message being nominated`);
+      } else if (id > nominated) {
+        // Snowflake IDs start with their creation timestamp, so numeric order is time order.
+        errors.push(`${display(token)}: context must come before the nominated message`);
+      } else {
+        byMessageId.set(id.toString(), { ...ref, messageId: id.toString() });
+      }
     }
   }
 
