@@ -101,7 +101,7 @@ async function resolveContextLinks(
         // Thread permissions come from the parent channel, so a private thread
         // additionally needs the nominator to be in it (or able to manage threads).
         if (channel.type === ChannelType.PrivateThread && !permissions.has(PermissionFlagsBits.ManageThreads)) {
-          await channel.members.fetch(nominatorId); // throws if they're not a member
+          await channel.members.fetch({ member: nominatorId, force: true }); // throws if they're not a member
         }
         return await channel.messages.fetch(ref.messageId);
       } catch (error) {
