@@ -106,3 +106,9 @@ test('does not split surrogate pairs when truncating', () => {
   assert.ok(display.endsWith('…'));
   assert.ok(!/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/.test(error!));
 });
+
+test('puts the too-many-links error first', () => {
+  const { errors } = parseContextLinkInput(`nope ${link('1')} ${link('2')} ${link('3')} ${link('4')}`, opts);
+  assert.equal(errors[0], 'You can add up to 3 context messages.');
+  assert.equal(errors.length, 2);
+});

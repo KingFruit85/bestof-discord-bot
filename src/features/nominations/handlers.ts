@@ -2,6 +2,7 @@ import {
   ActionRowBuilder,
   ButtonBuilder,
   ButtonStyle,
+  ChannelType,
   type Client,
   EmbedBuilder,
   LabelBuilder,
@@ -93,11 +94,14 @@ async function resolveContextLinks(
         // The bot can read channels the nominator can't (e.g. mod channels);
         // without this check a nominator could surface them in a public post.
         const member = await channel.guild.members.fetch(nominatorId);
-        const canRead = channel
-          .permissionsFor(member)
-          .has([PermissionFlagsBits.ViewChannel, PermissionFlagsBits.ReadMessageHistory]);
-        if (!canRead) {
+        const permissions = channel.permissionsFor(member);
+        if (!permissions.has([PermissionFlagsBits.ViewChannel, PermissionFlagsBits.ReadMessageHistory])) {
           throw new Error('nominator cannot read this channel');
+        }
+        // Thread permissions come from the parent channel, so a private thread
+        // additionally needs the nominator to be in it (or able to manage threads).
+        if (channel.type === ChannelType.PrivateThread && !permissions.has(PermissionFlagsBits.ManageThreads)) {
+          await channel.members.fetch(nominatorId); // throws if they're not a member
         }
         return await channel.messages.fetch(ref.messageId);
       } catch (error) {
@@ -216,7 +220,8 @@ async function promptForContextMessages(
   });
   collector.on('collect', (i) => push({ kind: 'component', interaction: i }));
   collector.on('end', (_collected, reason) => {
-    if (reason === 'time') push({ kind: 'timeout' });
+    // 'time' is the deadline; others (channel/thread/message deleted) also mean nobody can answer.
+    if (reason !== 'done') push({ kind: 'timeout' });
   });
 
   let modalCount = 0;
@@ -228,18 +233,24 @@ async function promptForContextMessages(
 
       if (event.kind === 'timeout') {
         console.error('Nomination context picker timed out waiting for a selection');
-        await interaction.editReply({
-          content: 'Context selection timed out; nomination cancelled. Please try again.',
-          components: [],
-        });
+        await interaction
+          .editReply({
+            content: 'Context selection timed out; nomination cancelled. Please try again.',
+            components: [],
+          })
+          .catch((error) => console.error('Error editing timed-out context picker:', error));
         return null;
       }
 
       if (event.kind === 'modal') {
         const submit = event.interaction;
         if (!submit.isFromMessage()) continue; // always true for a modal opened from a button
-        // Ack within 3 seconds; fetching the links below can take longer.
-        await submit.deferUpdate();
+        // Ack within 3 seconds; fetching the links below can take longer. A
+        // failed ack is logged, not fatal: the submitted text is already in
+        // hand and the picker is edited through the original interaction.
+        await submit.deferUpdate().catch((error) => console.error('Error acknowledging context-link modal:', error));
+        // Remove the controls while checking, so clicks can't queue up unacknowledged.
+        await interaction.editReply({ content: 'Checking links…', components: [] });
 
         lastLinkInput = submit.fields.getTextInputValue(CONTEXT_LINK_INPUT_CUSTOM_ID);
         const parsed = parseContextLinkInput(lastLinkInput, {
@@ -509,6 +520,7 @@ export async function handleAddNomination(
     console.error('Error handling interaction:', error);
     await interaction.editReply({
       content: 'There was an error adding this nomination.',
+      components: [],
     });
   }
 }

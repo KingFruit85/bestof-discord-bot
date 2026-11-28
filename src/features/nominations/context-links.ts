@@ -66,7 +66,7 @@ export function parseContextLinkInput(
     errors.push('Paste at least one message link.');
   }
   if (byMessageId.size > max) {
-    errors.push(`You can add up to ${max} context messages.`);
+    errors.unshift(`You can add up to ${max} context messages.`);
   }
 
   const refs = [...byMessageId.values()].sort((a, b) => {
