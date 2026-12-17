@@ -1,6 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  LINK_LIST_CHUNK_CHARS,
+  RECAP_TOP_COUNT,
   buildHeaderText,
   chunkLines,
   formatLinkLine,
@@ -131,5 +133,26 @@ test('selectTopPostable defaults to RECAP_TOP_COUNT', async () => {
   const { fetchMessage } = fakeFetch();
   const { top } = await selectTopPostable(ranked(1, 2, 3, 4, 5, 6, 7), fetchMessage);
 
-  assert.equal(top.length, 5);
+  assert.equal(top.length, RECAP_TOP_COUNT);
+});
+
+test('worst-case link list messages stay within the 4000-character Components V2 limit', () => {
+  const id = '9'.repeat(20);
+  const lines = Array.from({ length: 100 }, () =>
+    formatLinkLine({
+      message_link: `https://ptb.discord.com/channels/${id}/${id}/${id}`,
+      nominator: id,
+      author_id: id,
+      score: -999,
+    })
+  );
+  const chunks = chunkLines(lines, LINK_LIST_CHUNK_CHARS);
+  const messages = chunks.map((chunk, i) =>
+    i === 0 ? `### Also nominated in September 2026\n${chunk}` : chunk
+  );
+
+  assert.ok(messages.length > 1);
+  for (const message of messages) {
+    assert.ok(message.length <= 4000, `message of ${message.length} characters`);
+  }
 });
