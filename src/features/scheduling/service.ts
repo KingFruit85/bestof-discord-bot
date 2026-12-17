@@ -15,6 +15,7 @@ import {
   getRandomUnpostedNomination,
   getRankedNominationsFromPreviousMonth,
   isRecapClaimed,
+  releaseRecapClaim,
 } from './queries.js';
 import { pickPostableNomination } from './picker.js';
 import { MIN_AGE_DAYS, shouldStartNewCycle } from './cycle.js';
@@ -190,8 +191,9 @@ export class SchedulingService {
       return;
     }
 
-    // Claimed before anything is sent: a failure partway through leaves a
-    // partial recap rather than reposting everything on the next tick.
+    // Claimed before anything is sent: a failure after the header has been
+    // sent leaves a partial recap rather than reposting everything on the next
+    // tick (a header failure releases the claim).
     const monthLabel = await claimRecap(guildId);
     if (!monthLabel) {
       return; // claimed since the check above
@@ -235,6 +237,25 @@ export class SchedulingService {
         `Posted monthly recap for ${monthLabel} in guild ${guildId}: ${top.length} top posts, ${rest.length} listed.`
       );
     } catch (error) {
+      if (step === 'header') {
+        // Nothing was posted, so release the claim and let the next tick retry.
+        // (If Discord did receive the header and only the response was lost,
+        // the retry duplicates the header; better than losing the month.)
+        try {
+          await releaseRecapClaim(guildId);
+          console.error(
+            `Monthly recap header for ${monthLabel} in guild ${guildId} failed; claim released, retrying on the next tick:`,
+            error
+          );
+        } catch (releaseError) {
+          console.error(
+            `Monthly recap header for ${monthLabel} in guild ${guildId} failed, and releasing the claim failed too, so it will not be retried:`,
+            error,
+            releaseError
+          );
+        }
+        return;
+      }
       console.error(
         `Monthly recap for ${monthLabel} in guild ${guildId} failed at ${step}; it will not be retried:`,
         error

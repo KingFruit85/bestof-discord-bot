@@ -75,7 +75,8 @@ BEGIN
   END IF;
 END
 $$;
--- One row per guild per recapped month, inserted before the recap is posted
+
+-- One row per guild per recapped month, inserted before the recap's messages are sent
 -- so a restart (or the next 5-minute tick) can't post it twice. Added 2026-12-17.
 CREATE TABLE IF NOT EXISTS recap_history (
     guild_id VARCHAR(20) NOT NULL,

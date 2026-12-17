@@ -11,7 +11,9 @@ export class Scheduler {
 
   start() {
     // Run every five minutes
-    this.interval = setInterval(() => this.checkTasks(), 300 * 1000);
+    this.interval = setInterval(() => {
+      this.checkTasks().catch((error) => console.error('Scheduler tick failed:', error));
+    }, 300 * 1000);
     console.log('Scheduler started.');
   }
 
@@ -74,7 +76,10 @@ export class Scheduler {
   private async handleMonthlyRecaps() {
     // On the 1st, every tick in the window tries each guild; recap_history
     // (isRecapClaimed/claimRecap) makes every call after a successful post a
-    // no-op, including after a restart.
+    // no-op, including after a restart. The 1st is judged in the process's
+    // timezone (getDate()), while the recapped month comes from Postgres
+    // current_date, so the two must share a timezone (both are UTC today;
+    // neither sets TZ).
     if (new Date().getDate() !== 1) {
       return;
     }

@@ -156,6 +156,19 @@ export async function claimRecap(guildId: string): Promise<string | null> {
   return result.rows[0]?.label ?? null;
 }
 
+/**
+ * Undoes claimRecap for last month, so the next tick retries. Only for when
+ * nothing of the recap was posted.
+ */
+export async function releaseRecapClaim(guildId: string): Promise<void> {
+  await query(
+    `DELETE FROM recap_history
+     WHERE guild_id = $1
+       AND recap_month = date_trunc('month', current_date - interval '1 month')`,
+    [guildId]
+  );
+}
+
 export async function getRecapEnabledGuilds(): Promise<GuildConfig[]> {
     const result = await query<GuildConfig>(
         `SELECT *
