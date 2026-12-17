@@ -36,3 +36,32 @@ export function chunkLines(lines: string[], maxChars: number): string[] {
   }
   return chunks;
 }
+
+/** The fields of a ranked nomination the recap's pure logic needs. */
+export interface RecapEntry {
+  message_link: string;
+  nominator: string;
+  author_id: string | null;
+  score: number;
+}
+
+/**
+ * One link-list line. Credits the message's author, falling back to the
+ * nominator for rows whose author is unknown. Messages are sent with
+ * pings disabled, so the mention renders as a name and notifies no one.
+ */
+export function formatLinkLine(entry: RecapEntry): string {
+  const credited = entry.author_id ?? entry.nominator;
+  return `- 🏆 ${entry.score} · <@${credited}> · [Jump to message](${entry.message_link})`;
+}
+
+/**
+ * Text of the recap's header message.
+ * @param total nominations made in the month (including any whose message is gone)
+ * @param shown how many get a full post below the header
+ */
+export function buildHeaderText(greeting: string, monthLabel: string, total: number, shown: number): string {
+  const count = total === 1 ? '1 nomination' : `${total} nominations`;
+  const intro = shown < total ? `Here are the top ${shown}:` : 'Here they are:';
+  return [greeting, `## 🏆 The best of ${monthLabel}`, `${count} this month. ${intro}`, '(Happy Sam?)'].join('\n');
+}
