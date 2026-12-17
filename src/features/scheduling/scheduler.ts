@@ -4,7 +4,6 @@ import { getDueGuilds, updateNextPostTime, getRecapEnabledGuilds } from './queri
 export class Scheduler {
   private schedulingService: SchedulingService;
   private interval: NodeJS.Timeout | null = null;
-  private lastRecapCheck: Date | null = null;
 
   constructor(schedulingService: SchedulingService) {
     this.schedulingService = schedulingService;
@@ -73,24 +72,21 @@ export class Scheduler {
   }
 
   private async handleMonthlyRecaps() {
-    const now = new Date();
-    // Check if it's the first day of the month
-    if (now.getDate() === 1) {
-        // To prevent running this multiple times on the same day, check if the last run was on a different day
-        if (this.lastRecapCheck && this.lastRecapCheck.getDate() === 1 && this.lastRecapCheck.getMonth() === now.getMonth()) {
-            return;
-        }
+    // On the 1st, every tick in the window tries each guild; recap_history
+    // (isRecapClaimed/claimRecap) makes every call after a successful post a
+    // no-op, including after a restart.
+    if (new Date().getDate() !== 1) {
+      return;
+    }
 
-        console.log('Scheduler checking for monthly recaps...');
-        const recapGuilds = await getRecapEnabledGuilds();
-        for (const guild of recapGuilds) {
-            try {
-                await this.schedulingService.postMonthlyRecap(guild.guild_id);
-            } catch (error) {
-                console.error(`Error processing monthly recap for guild ${guild.guild_id}:`, error);
-            }
-        }
-        this.lastRecapCheck = now;
+    console.log('Scheduler checking for monthly recaps...');
+    const recapGuilds = await getRecapEnabledGuilds();
+    for (const guild of recapGuilds) {
+      try {
+        await this.schedulingService.postMonthlyRecap(guild.guild_id);
+      } catch (error) {
+        console.error(`Error processing monthly recap for guild ${guild.guild_id}:`, error);
+      }
     }
   }
 }
