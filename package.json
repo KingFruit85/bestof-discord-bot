@@ -27,7 +27,7 @@
   "type": "module",
   "devDependencies": {
     "@flydotio/dockerfile": "^0.7.10",
-    "@types/node": "^24.10.1",
+    "@types/node": "^26.6.12",
     "@types/pg": "^8.15.6",
     "prettier": "^3.7.1",
     "tsx": "^4.20.6",
