@@ -65,3 +65,34 @@ export function buildHeaderText(greeting: string, monthLabel: string, total: num
   const intro = shown < total ? `Here are the top ${shown}:` : 'Here they are:';
   return [greeting, `## 🏆 The best of ${monthLabel}`, `${count} this month. ${intro}`, '(Happy Sam?)'].join('\n');
 }
+
+/**
+ * Splits rank-ordered nominations into the ones that get a full post and the
+ * rest. Walks `ranked` in order, fetching each candidate's message until it
+ * has `count`. A nomination whose fetch fails (message deleted, or a transient
+ * error) is dropped from both lists and the next one takes its place.
+ * Nominations after the top are not fetched.
+ */
+export async function selectTopPostable<T extends { message_link: string }, M>(
+  ranked: T[],
+  fetchMessage: (messageLink: string) => Promise<M>,
+  count: number = RECAP_TOP_COUNT
+): Promise<{ top: { nomination: T; message: M }[]; rest: T[] }> {
+  const top: { nomination: T; message: M }[] = [];
+  const rest: T[] = [];
+
+  for (const nomination of ranked) {
+    if (top.length >= count) {
+      rest.push(nomination);
+      continue;
+    }
+    try {
+      const message = await fetchMessage(nomination.message_link);
+      top.push({ nomination, message });
+    } catch {
+      // Dropped: its link would lead nowhere.
+    }
+  }
+
+  return { top, rest };
+}

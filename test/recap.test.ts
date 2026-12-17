@@ -1,6 +1,11 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { buildHeaderText, chunkLines, formatLinkLine } from '../src/features/scheduling/recap.js';
+import {
+  buildHeaderText,
+  chunkLines,
+  formatLinkLine,
+  selectTopPostable,
+} from '../src/features/scheduling/recap.js';
 
 test('chunkLines returns no chunks for no lines', () => {
   assert.deepEqual(chunkLines([], 10), []);
@@ -63,4 +68,68 @@ test('buildHeaderText says "Here they are" when every nomination is shown', () =
 
 test('buildHeaderText uses the singular for one nomination', () => {
   assert.match(buildHeaderText('Hi', 'March 2027', 1, 1), /^1 nomination this month\. Here they are:$/m);
+});
+
+interface FakeRanked {
+  id: number;
+  message_link: string;
+}
+
+function ranked(...ids: number[]): FakeRanked[] {
+  return ids.map((id) => ({ id, message_link: `https://discord.com/channels/1/2/${id}` }));
+}
+
+/** fetchMessage fake: throws (message deleted) for the given ids, records every call. */
+function fakeFetch(deadIds: number[] = []) {
+  const calls: string[] = [];
+  const fetchMessage = async (link: string) => {
+    calls.push(link);
+    const id = Number(link.split('/').pop());
+    if (deadIds.includes(id)) throw new Error('Unknown Message');
+    return { id };
+  };
+  return { fetchMessage, calls };
+}
+
+const ids = (items: { id: number }[]) => items.map((item) => item.id);
+
+test('selectTopPostable takes the first `count` in rank order and leaves the rest', async () => {
+  const { fetchMessage, calls } = fakeFetch();
+  const { top, rest } = await selectTopPostable(ranked(1, 2, 3, 4, 5, 6, 7), fetchMessage, 5);
+
+  assert.deepEqual(ids(top.map((t) => t.nomination)), [1, 2, 3, 4, 5]);
+  assert.deepEqual(top.map((t) => t.message), [{ id: 1 }, { id: 2 }, { id: 3 }, { id: 4 }, { id: 5 }]);
+  assert.deepEqual(ids(rest), [6, 7]);
+  assert.equal(calls.length, 5, 'the link list is not fetched');
+});
+
+test('selectTopPostable fills a deleted top message from the next-ranked nomination', async () => {
+  const { fetchMessage } = fakeFetch([2]);
+  const { top, rest } = await selectTopPostable(ranked(1, 2, 3, 4, 5, 6, 7), fetchMessage, 5);
+
+  assert.deepEqual(ids(top.map((t) => t.nomination)), [1, 3, 4, 5, 6]);
+  assert.deepEqual(ids(rest), [7], 'the deleted nomination is not listed');
+});
+
+test('selectTopPostable returns everything as top when there are fewer than `count`', async () => {
+  const { fetchMessage } = fakeFetch();
+  const { top, rest } = await selectTopPostable(ranked(1, 2, 3), fetchMessage, 5);
+
+  assert.deepEqual(ids(top.map((t) => t.nomination)), [1, 2, 3]);
+  assert.deepEqual(rest, []);
+});
+
+test('selectTopPostable returns nothing when every message is gone', async () => {
+  const { fetchMessage } = fakeFetch([1, 2]);
+  const { top, rest } = await selectTopPostable(ranked(1, 2), fetchMessage, 5);
+
+  assert.deepEqual(top, []);
+  assert.deepEqual(rest, []);
+});
+
+test('selectTopPostable defaults to RECAP_TOP_COUNT', async () => {
+  const { fetchMessage } = fakeFetch();
+  const { top } = await selectTopPostable(ranked(1, 2, 3, 4, 5, 6, 7), fetchMessage);
+
+  assert.equal(top.length, 5);
 });
