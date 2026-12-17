@@ -101,16 +101,72 @@ export async function updateNextPostTime(guildId: string, nextPostTime: Date): P
     );
 }
 
-export async function getNominationsFromPreviousMonth(guildId: string): Promise<Nomination[]> {
-    const result = await query<Nomination>(
-        `SELECT *
-         FROM nominations
-         WHERE guild_id = $1
-           AND created_at >= date_trunc('month', current_date - interval '1 month')
-           AND created_at < date_trunc('month', current_date)`,
-        [guildId]
-    );
-    return result.rows;
+/** A nomination with its vote score (up minus down; withdrawn reaction votes are 0). */
+export interface RankedNomination extends Nomination {
+  score: number;
+}
+
+/**
+ * Last calendar month's nominations for a guild, best first. Ties go to the
+ * earlier nomination, then the lower id, so the order is deterministic.
+ */
+export async function getRankedNominationsFromPreviousMonth(guildId: string): Promise<RankedNomination[]> {
+  const result = await query<RankedNomination>(
+    `SELECT n.*, COALESCE(SUM(v.vote_value), 0)::int AS score
+     FROM nominations n
+     LEFT JOIN votes v ON v.nomination_id = n.id
+     WHERE n.guild_id = $1
+       AND n.created_at >= date_trunc('month', current_date - interval '1 month')
+       AND n.created_at < date_trunc('month', current_date)
+     GROUP BY n.id
+     ORDER BY score DESC, n.created_at ASC, n.id ASC`,
+    [guildId]
+  );
+  return result.rows;
+}
+
+/** Whether last month's recap has already been claimed for this guild. */
+export async function isRecapClaimed(guildId: string): Promise<boolean> {
+  const result = await query<{ claimed: boolean }>(
+    `SELECT EXISTS (
+       SELECT 1 FROM recap_history
+       WHERE guild_id = $1
+         AND recap_month = date_trunc('month', current_date - interval '1 month')
+     ) AS claimed`,
+    [guildId]
+  );
+  return result.rows[0]?.claimed ?? false;
+}
+
+/**
+ * Records that last month's recap is being posted for this guild. Returns the
+ * month as a label ("November 2026") if this call claimed it, or null if the
+ * recap was already claimed. The month is computed in SQL, so it matches the
+ * window of getRankedNominationsFromPreviousMonth and avoids JS timezone
+ * conversion of a DATE.
+ */
+export async function claimRecap(guildId: string): Promise<string | null> {
+  const result = await query<{ label: string }>(
+    `INSERT INTO recap_history (guild_id, recap_month)
+     VALUES ($1, date_trunc('month', current_date - interval '1 month'))
+     ON CONFLICT DO NOTHING
+     RETURNING to_char(recap_month, 'FMMonth YYYY') AS label`,
+    [guildId]
+  );
+  return result.rows[0]?.label ?? null;
+}
+
+/**
+ * Undoes claimRecap for last month, so the next tick retries. Only for when
+ * nothing of the recap was posted.
+ */
+export async function releaseRecapClaim(guildId: string): Promise<void> {
+  await query(
+    `DELETE FROM recap_history
+     WHERE guild_id = $1
+       AND recap_month = date_trunc('month', current_date - interval '1 month')`,
+    [guildId]
+  );
 }
 
 export async function getRecapEnabledGuilds(): Promise<GuildConfig[]> {
