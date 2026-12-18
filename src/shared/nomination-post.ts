@@ -111,6 +111,49 @@ export function withVoteLine<T>(components: readonly T[], text: string): { compo
   return { components: updated, found };
 }
 
+/** A post's own upload, as listed in an edit's `attachments` to keep it. */
+export interface KeptUpload {
+  id: string;
+  filename: string;
+}
+
+const UPLOAD_URL = /^https:\/\/cdn\.discordapp\.com\/attachments\/(\d+)\/(\d+)\/([^?]+)/;
+
+/**
+ * Prepares a fetched V2 post's serialised components for an edit. Fetched
+ * media carry signed CDN links that expire; sent back as they are, Discord
+ * stores them as outside links. This points every gallery item and file
+ * component that is one of the post's own uploads (a CDN attachment in
+ * `channelId`) back at `attachment://<filename>`, as when the post was sent,
+ * and lists those uploads so the edit keeps them. Other media (avatars, Tenor,
+ * uploads from other channels) are left alone.
+ */
+export function pointMediaAtUploads<T>(
+  components: readonly T[],
+  channelId: string
+): { components: T[]; attachments: KeptUpload[] } {
+  const kept = new Map<string, KeptUpload>();
+  const asUpload = (value: unknown): { url: string } | null => {
+    const url = (value as { url?: unknown } | null)?.url;
+    const match = typeof url === 'string' ? UPLOAD_URL.exec(url) : null;
+    if (!match || match[1] !== channelId) return null;
+    const id = match[2]!;
+    const filename = decodeURIComponent(match[3]!);
+    kept.set(id, { id, filename });
+    return { url: `attachment://${filename}` };
+  };
+  const walk = (node: unknown): unknown => {
+    if (Array.isArray(node)) return node.map(walk);
+    if (!node || typeof node !== 'object') return node;
+    const out: Record<string, unknown> = {};
+    for (const [key, value] of Object.entries(node)) {
+      out[key] = ((key === 'media' || key === 'file') && asUpload(value)) || walk(value);
+    }
+    return out;
+  };
+  return { components: components.map((c) => walk(c) as T), attachments: [...kept.values()] };
+}
+
 export interface CollectedMedia {
   /** Images and videos, in message order, for one media gallery. */
   galleryItems: MediaGalleryItemBuilder[];

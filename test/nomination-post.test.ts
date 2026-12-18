@@ -11,6 +11,7 @@ import {
   buildNominationPost,
   collectMedia,
   fitText,
+  pointMediaAtUploads,
   truncate,
   uniqueFilename,
   voteLineText,
@@ -421,4 +422,60 @@ test('a context message with several audio files yields one file component', () 
   let files = 0;
   walk(serialise(post), (n) => { if (n.type === 13) files++; });
   assert.equal(files, 1);
+});
+
+const POST_CHANNEL = '811553142134931467';
+const cdn = (channel: string, id: string, name: string) =>
+  `https://cdn.discordapp.com/attachments/${channel}/${id}/${name}?ex=6b27059c&is=6b25b41c&hm=abc&`;
+
+test('pointMediaAtUploads points the post\'s own uploads back at attachment:// and keeps them', () => {
+  const input = [
+    {
+      type: 17,
+      components: [
+        {
+          type: 9,
+          components: [{ type: 10, content: 'body' }],
+          accessory: { type: 11, media: { url: 'https://cdn.discordapp.com/avatars/1/a.webp', width: 128 } },
+        },
+        {
+          type: 12,
+          items: [
+            { media: { url: cdn(POST_CHANNEL, '111', '0-sheridan-7.png'), width: 1672, proxy_url: 'p' }, spoiler: true },
+            { media: { url: 'https://media.tenor.com/x.mp4' } },
+          ],
+        },
+        { type: 13, file: { url: cdn(POST_CHANNEL, '222', '1-voice-message.ogg') }, spoiler: false },
+      ],
+    },
+  ];
+  const snapshot = structuredClone(input);
+
+  const { components, attachments } = pointMediaAtUploads(input, POST_CHANNEL);
+
+  assert.deepEqual(input, snapshot, 'input must not be mutated');
+  assert.deepEqual(attachments, [
+    { id: '111', filename: '0-sheridan-7.png' },
+    { id: '222', filename: '1-voice-message.ogg' },
+  ]);
+  const container = components[0] as any;
+  assert.deepEqual(container.components[1].items[0], { media: { url: 'attachment://0-sheridan-7.png' }, spoiler: true });
+  assert.deepEqual(container.components[1].items[1], { media: { url: 'https://media.tenor.com/x.mp4' } }, 'external media untouched');
+  assert.deepEqual(container.components[2].file, { url: 'attachment://1-voice-message.ogg' });
+  assert.equal(container.components[0].accessory.media.url, 'https://cdn.discordapp.com/avatars/1/a.webp', 'avatars untouched');
+});
+
+test('pointMediaAtUploads leaves uploads from other channels alone (e.g. a link-preview image)', () => {
+  const input = [{ type: 12, items: [{ media: { url: cdn('999', '333', 'elsewhere.png') } }] }];
+  const { components, attachments } = pointMediaAtUploads(input, POST_CHANNEL);
+  assert.deepEqual(attachments, []);
+  assert.deepEqual(components, input);
+});
+
+test('pointMediaAtUploads decodes encoded filenames and lists each upload once', () => {
+  const url = cdn(POST_CHANNEL, '444', '0-caf%C3%A9.png');
+  const input = [{ type: 12, items: [{ media: { url } }, { media: { url } }] }];
+  const { components, attachments } = pointMediaAtUploads(input, POST_CHANNEL);
+  assert.deepEqual(attachments, [{ id: '444', filename: '0-café.png' }]);
+  assert.equal((components[0] as any).items[0].media.url, 'attachment://0-café.png');
 });

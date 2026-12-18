@@ -1,6 +1,6 @@
 import * as queries from './queries.js';
 import { Client, EmbedBuilder, MessageFlags, type APIMessageTopLevelComponent } from 'discord.js';
-import { EmbedHelper, voteLineText, withVoteLine } from '#shared';
+import { EmbedHelper, pointMediaAtUploads, voteLineText, withVoteLine } from '#shared';
 import { getNominationById } from '#nominations';
 import type { VoteSource } from './queries.js';
 
@@ -31,15 +31,22 @@ export class VotingService {
 
     // Components V2 post: patch the vote text by its fixed id.
     if (message.flags.has(MessageFlags.IsComponentsV2)) {
-      const { components, found } = withVoteLine(
+      const voted = withVoteLine(
         message.components.map((c) => c.toJSON() as APIMessageTopLevelComponent),
         voteLineText(voteCounts, nomination.message_link)
       );
-      if (!found) {
+      if (!voted.found) {
         console.error(`Vote line not found in nomination post ${message.id}.`);
         return;
       }
-      await message.edit({ components, flags: MessageFlags.IsComponentsV2, allowedMentions: { parse: [] } });
+      // Keep the media pointing at the post's own uploads (see pointMediaAtUploads).
+      const { components, attachments } = pointMediaAtUploads(voted.components, message.channelId);
+      await message.edit({
+        components,
+        attachments,
+        flags: MessageFlags.IsComponentsV2,
+        allowedMentions: { parse: [] },
+      });
       return;
     }
 
