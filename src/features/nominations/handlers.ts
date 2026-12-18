@@ -4,7 +4,6 @@ import {
   ButtonStyle,
   ChannelType,
   type Client,
-  EmbedBuilder,
   LabelBuilder,
   type Message,
   type MessageComponentInteraction,
@@ -22,7 +21,7 @@ import {
   TextInputStyle,
   type User,
 } from 'discord.js';
-import { EmbedHelper, GreetingHelper, MessageHelper, type MessageRef } from '#shared';
+import { GreetingHelper, MessageHelper, buildNominationPost, fetchReplyTarget, type MessageRef } from '#shared';
 import { addOrUpdateVote, type VotingService, type VoteSource } from '#voting';
 import { updateNominationMessageId, getNominationByLink, type NominationService } from '#nominations';
 import { getGuildConfig } from '#guild-config';
@@ -374,24 +373,12 @@ async function createAndPostNomination(
   }
 
   const channel = message.channel as TextChannel;
-
-  // create the embedded reply that'll be posted to the channel the comment
-  // was nominated from
-  let { embeds, files, mediaUrls } = await EmbedHelper.createNominationEmbeds(message, undefined, contextMessages);
+  const reference = await fetchReplyTarget(message);
+  // The greetings mention the nominator and the author; nobody else is pinged.
+  const pingUserIds = [nominator.id, message.author.id];
 
   // Add nominator's vote to the nomination
   await addOrUpdateVote(result.nomination.id, nominator.id, 'up', source);
-
-  const voteUpButton = new ButtonBuilder()
-    .setCustomId(`vote_up_${result.nomination.id}`)
-    .setLabel('🔥')
-    .setStyle(ButtonStyle.Success);
-  const voteDownButton = new ButtonBuilder()
-    .setCustomId(`vote_down_${result.nomination.id}`)
-    .setLabel('💩')
-    .setStyle(ButtonStyle.Danger);
-
-  const row = new ActionRowBuilder<ButtonBuilder>().addComponents(voteUpButton, voteDownButton);
 
   // Cross post to nomination channel as long as the origin isn't the nomination channel
   const guildConfig = await getGuildConfig(guildId);
@@ -403,24 +390,17 @@ async function createAndPostNomination(
       // This should prevent double posting in the nomination channel
       const originChannelIsNominationChannel = channel.id === nominationChannel?.id;
 
-      let embedsWithoutVoteCounter = embeds.slice(0, -1);
-
-      const tail = new EmbedBuilder().addFields({
-        name: "🔗 Message Link",
-        value: `[Jump to message](${message.url})`,
-      });
-
-      embedsWithoutVoteCounter.push(tail);
-
       if (nominationChannel && nominationChannel instanceof TextChannel && !originChannelIsNominationChannel) {
-        await nominationChannel.send({
-          content: [
-            GreetingHelper.crosspostGreeting(channel, nominator, message),
-            ...mediaUrls,
-          ].join('\n'),
-          embeds: embedsWithoutVoteCounter,
-          files: files ?? [],
-        });
+        await nominationChannel.send(
+          buildNominationPost({
+            message,
+            greeting: GreetingHelper.crosspostGreeting(channel, nominator, message),
+            variant: 'crosspost',
+            reference,
+            contextMessages,
+            pingUserIds,
+          })
+        );
       }
     } catch (error) {
       console.error(`Error crossposting nomination for guild ${guildId}:`, error);
@@ -429,15 +409,17 @@ async function createAndPostNomination(
   }
 
   // Post announcement in the origin channel
-  const replyMessage = await channel.send({
-    content: [
-      GreetingHelper.generalChannelGreeting(channel, nominator, message),
-      ...mediaUrls,
-    ].join('\n'),
-    embeds,
-    files: files ?? [],
-    components: [row],
-  });
+  const replyMessage = await channel.send(
+    buildNominationPost({
+      message,
+      greeting: GreetingHelper.generalChannelGreeting(channel, nominator, message),
+      variant: 'origin',
+      nominationId: result.nomination.id,
+      reference,
+      contextMessages,
+      pingUserIds,
+    })
+  );
 
   if (replyMessage) {
     await updateNominationMessageId(result.nomination.id, replyMessage.id);
