@@ -1,6 +1,6 @@
 import * as queries from './queries.js';
-import { Client, EmbedBuilder } from 'discord.js';
-import { EmbedHelper } from '#shared';
+import { Client, EmbedBuilder, MessageFlags, type APIMessageTopLevelComponent } from 'discord.js';
+import { EmbedHelper, voteLineText, withVoteLine } from '#shared';
 import { getNominationById } from '#nominations';
 import type { VoteSource } from './queries.js';
 
@@ -23,11 +23,31 @@ export class VotingService {
     }
 
     const message = await channel.messages.fetch(nomination.nomination_message_id);
-    if (!message || message.embeds.length === 0) {
+    if (!message) {
       return;
     }
 
     const voteCounts = await queries.getVoteCountsForNomination(nominationId);
+
+    // Components V2 post: patch the vote text by its fixed id.
+    if (message.flags.has(MessageFlags.IsComponentsV2)) {
+      const { components, found } = withVoteLine(
+        message.components.map((c) => c.toJSON() as APIMessageTopLevelComponent),
+        voteLineText(voteCounts, nomination.message_link)
+      );
+      if (!found) {
+        console.error(`Vote line not found in nomination post ${message.id}.`);
+        return;
+      }
+      await message.edit({ components, flags: MessageFlags.IsComponentsV2 });
+      return;
+    }
+
+    // Embed post (made before Components V2): the tail embed is the last one.
+    if (message.embeds.length === 0) {
+      return;
+    }
+
     const tailEmbed = message.embeds[message.embeds.length - 1]; // Tail embed should be the last one
 
     if (!tailEmbed) {
