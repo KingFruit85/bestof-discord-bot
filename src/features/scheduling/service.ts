@@ -26,7 +26,7 @@ import {
   formatLinkLine,
   selectTopPostable,
 } from './recap.js';
-import { EmbedHelper, GreetingHelper, MessageHelper } from '#shared';
+import { GreetingHelper, MessageHelper, buildNominationPost, fetchReplyTarget } from '#shared';
 import { getGuildConfig, getNominationChannel } from '#guild-config';
 import { getVoteCountsForNomination, type Votes } from '#voting';
 import { type Nomination } from '#nominations';
@@ -94,7 +94,8 @@ export class SchedulingService {
           nomination,
           message,
           votecounts,
-          GreetingHelper.randomNominationMessage(message.author)
+          GreetingHelper.randomNominationMessage(message.author),
+          [message.author.id]
         );
         await addNominationToHistory(guildId, nomination.message_link);
         console.log(`Posted nomination ${nomination.id} to channel ${nominationChannelId}`);
@@ -124,10 +125,9 @@ export class SchedulingService {
   }
 
   /**
-   * Sends one nomination as a full post: context, the message itself and the
-   * vote tail embed (see EmbedHelper.createNominationEmbeds), with `greeting`
-   * and any media URLs as the message text. Pass `allowedMentions` to control
-   * pings; omitted, mentions in `greeting` notify as normal.
+   * Sends one nomination as a full post (see buildNominationPost): context,
+   * the message itself with its media, and the vote line. Only the users in
+   * `pingUserIds` are notified.
    */
   private async sendNominationPost(
     channel: TextChannel,
@@ -135,21 +135,23 @@ export class SchedulingService {
     message: Message,
     votecounts: Votes,
     greeting: string,
-    allowedMentions?: MessageMentionOptions
+    pingUserIds: string[]
   ): Promise<void> {
-    const contextMessages = await this.fetchContextMessages(nomination);
-    const { embeds, files, mediaUrls } = await EmbedHelper.createNominationEmbeds(
-      message,
-      votecounts,
-      contextMessages
+    const [contextMessages, reference] = await Promise.all([
+      this.fetchContextMessages(nomination),
+      fetchReplyTarget(message),
+    ]);
+    await channel.send(
+      buildNominationPost({
+        message,
+        greeting,
+        variant: 'repost',
+        voteCounts: votecounts,
+        reference,
+        contextMessages,
+        pingUserIds,
+      })
     );
-    const content = [greeting, ...mediaUrls].join('\n');
-    await channel.send({
-      content,
-      embeds,
-      files: files ?? [],
-      ...(allowedMentions ? { allowedMentions } : {}),
-    });
   }
 
   async postMonthlyRecap(guildId: string): Promise<void> {
@@ -218,7 +220,7 @@ export class SchedulingService {
           message,
           votecounts,
           `**#${index + 1}** · 🏆 ${nomination.score} · by ${message.author}`,
-          NO_PINGS
+          []
         );
       }
 
