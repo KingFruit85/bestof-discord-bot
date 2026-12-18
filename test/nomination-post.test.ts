@@ -1,11 +1,13 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { Collection, type Attachment, type Embed, type Message } from 'discord.js';
+import { Collection, MessageFlags, type Attachment, type Embed, type Message } from 'discord.js';
 import {
   MAX_GALLERY_ITEMS,
   MAX_MEDIA_ATTACHMENT_BYTES,
   OTHER_TEXT_CAP,
+  TEXT_BUDGET,
   VOTE_TEXT_ID,
+  buildNominationPost,
   collectMedia,
   fitText,
   truncate,
@@ -202,4 +204,144 @@ test('collectMedia adds Tenor GIFs and link-preview images to the gallery by URL
     ['https://media.tenor.com/x.mp4', 'https://example.com/pic.png']
   );
   assert.equal(media.files.length, 0);
+});
+
+type Node = { type: number; id?: number; content?: string; custom_id?: string; components?: Node[]; accessory?: Node; items?: unknown[] };
+
+function serialise(post: ReturnType<typeof buildNominationPost>): Node[] {
+  return post.components.map((c) => c.toJSON() as Node);
+}
+
+function walk(nodes: Node[], visit: (n: Node) => void): void {
+  for (const n of nodes) {
+    visit(n);
+    if (n.components) walk(n.components, visit);
+    if (n.accessory) walk([n.accessory], visit);
+  }
+}
+
+function texts(post: ReturnType<typeof buildNominationPost>): string[] {
+  const out: string[] = [];
+  walk(serialise(post), (n) => { if (n.type === 10 && n.content !== undefined) out.push(n.content); });
+  return out;
+}
+
+function voteText(post: ReturnType<typeof buildNominationPost>): string | undefined {
+  let found: string | undefined;
+  walk(serialise(post), (n) => { if (n.id === VOTE_TEXT_ID) found = n.content; });
+  return found;
+}
+
+function buttonIds(post: ReturnType<typeof buildNominationPost>): string[] {
+  const out: string[] = [];
+  walk(serialise(post), (n) => { if (n.type === 2 && n.custom_id) out.push(n.custom_id); });
+  return out;
+}
+
+test('origin posts have the greeting, the message, vote counts and vote buttons', () => {
+  const post = buildNominationPost({
+    message: fakeMessage({ content: 'The Sheridan Megamix' }),
+    greeting: 'A greeting',
+    variant: 'origin',
+    nominationId: 42,
+    pingUserIds: ['7', '42', '7'],
+  });
+
+  assert.equal(post.flags, MessageFlags.IsComponentsV2);
+  assert.equal(texts(post)[0], 'A greeting');
+  assert.ok(texts(post).some((t) => t.includes('**Tester**') && t.includes('The Sheridan Megamix')));
+  assert.equal(voteText(post), '🔥 1 · 💩 0 · [Jump to message](https://discord.com/channels/1/2/3)');
+  assert.deepEqual(buttonIds(post), ['vote_up_42', 'vote_down_42']);
+  assert.deepEqual(post.allowedMentions, { parse: [], users: ['7', '42'] });
+});
+
+test('origin posts need a nomination id', () => {
+  assert.throws(() => buildNominationPost({ message: fakeMessage(), greeting: 'g', variant: 'origin' }));
+});
+
+test('crossposts show the jump link only, with no buttons', () => {
+  const post = buildNominationPost({ message: fakeMessage(), greeting: 'g', variant: 'crosspost' });
+  assert.equal(voteText(post), '[Jump to message](https://discord.com/channels/1/2/3)');
+  assert.deepEqual(buttonIds(post), []);
+});
+
+test('reposts show the given vote counts, with no buttons, and ping nobody by default', () => {
+  const post = buildNominationPost({
+    message: fakeMessage(),
+    greeting: 'g',
+    variant: 'repost',
+    voteCounts: { up_votes: 9, down_votes: 2 },
+  });
+  assert.ok(voteText(post)!.startsWith('🔥 9 · 💩 2'));
+  assert.deepEqual(buttonIds(post), []);
+  assert.deepEqual(post.allowedMentions, { parse: [], users: [] });
+});
+
+test('the reply and context messages appear before the nominated message', () => {
+  const post = buildNominationPost({
+    message: fakeMessage({ content: 'main' }),
+    greeting: 'g',
+    variant: 'repost',
+    reference: fakeMessage({ content: 'the question', author: { id: '1', displayName: 'Asker', displayAvatarURL: () => 'https://cdn.discordapp.com/avatars/1/x.png' } }),
+    contextMessages: [fakeMessage({ content: 'line one\nline two' })],
+  });
+  const all = texts(post);
+  const replyIndex = all.findIndex((t) => t.includes('Replying to **Asker**') && t.includes('> the question'));
+  const contextIndex = all.findIndex((t) => t.includes('Context from') && t.includes('> line one\n> line two'));
+  const mainIndex = all.findIndex((t) => t.endsWith('\nmain'));
+  assert.ok(replyIndex > 0 && replyIndex < contextIndex && contextIndex < mainIndex, `order: ${replyIndex}, ${contextIndex}, ${mainIndex}`);
+});
+
+test('a gallery over the limit says how many more are in the original', () => {
+  const list = Array.from({ length: 12 }, (_, i) => image(`p${i}.png`));
+  const post = buildNominationPost({ message: fakeMessage({ attachments: attachmentsOf(...list) }), greeting: 'g', variant: 'repost' });
+  assert.equal(post.files.length, 10);
+  assert.ok(texts(post).some((t) => t.includes('+2 more') && t.includes('https://discord.com/channels/1/2/3')));
+});
+
+test('display names are escaped so they cannot break the bold header', () => {
+  const post = buildNominationPost({
+    message: fakeMessage({ author: { id: '1', displayName: 'a*b_c', displayAvatarURL: () => 'https://cdn.discordapp.com/avatars/1/x.png' } }),
+    greeting: 'g',
+    variant: 'repost',
+  });
+  assert.ok(texts(post).some((t) => t.includes('**a\\*b\\_c**')));
+});
+
+test('all text stays within the V2 budget even for huge messages', () => {
+  const post = buildNominationPost({
+    message: fakeMessage({ content: 'm'.repeat(4000) }),
+    greeting: 'g'.repeat(200),
+    variant: 'origin',
+    nominationId: 1,
+    reference: fakeMessage({ content: 'r'.repeat(4000) }),
+    contextMessages: [1, 2, 3].map(() => fakeMessage({ content: 'c'.repeat(4000) })),
+  });
+  const total = texts(post).reduce((n, t) => n + t.length, 0);
+  assert.ok(total <= TEXT_BUDGET, `total text ${total} exceeds ${TEXT_BUDGET}`);
+});
+
+test('the worst case stays within Discord\'s 40-component limit', () => {
+  const heavy = () =>
+    fakeMessage({
+      attachments: attachmentsOf(
+        image('a.png'),
+        fakeAttachment({ name: 'v.ogg', contentType: 'audio/ogg' }),
+        image('big.png', MAX_MEDIA_ATTACHMENT_BYTES + 1)
+      ),
+    });
+  const list = Array.from({ length: 12 }, (_, i) => image(`p${i}.png`));
+  const post = buildNominationPost({
+    message: fakeMessage({
+      attachments: attachmentsOf(...list, fakeAttachment({ name: 'v.ogg', contentType: 'audio/ogg' }), image('big.png', MAX_MEDIA_ATTACHMENT_BYTES + 1)),
+    }),
+    greeting: 'g',
+    variant: 'origin',
+    nominationId: 1,
+    reference: heavy(),
+    contextMessages: [heavy(), heavy(), heavy()],
+  });
+  let count = 0;
+  walk(serialise(post), () => { count++; });
+  assert.ok(count <= 40, `component count ${count}`);
 });

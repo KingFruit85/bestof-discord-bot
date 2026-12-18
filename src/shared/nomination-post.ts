@@ -1,9 +1,22 @@
 import {
+  ActionRowBuilder,
   AttachmentBuilder,
+  ButtonBuilder,
+  ButtonStyle,
+  Colors,
   ComponentType,
+  ContainerBuilder,
   FileBuilder,
+  MediaGalleryBuilder,
   MediaGalleryItemBuilder,
+  MessageFlags,
+  SectionBuilder,
+  SeparatorBuilder,
+  TextDisplayBuilder,
+  ThumbnailBuilder,
+  escapeMarkdown,
   type Message,
+  type MessageMentionOptions,
 } from 'discord.js';
 import type { Votes } from '#voting';
 
@@ -162,4 +175,152 @@ export function collectMedia(message: Message, prefix: string, maxGalleryItems: 
   }
 
   return out;
+}
+
+/** Headroom so small counting differences never push a post over TEXT_BUDGET. */
+const TEXT_MARGIN = 100;
+
+export type PostVariant = 'origin' | 'crosspost' | 'repost';
+
+export interface NominationPostInput {
+  message: Message;
+  greeting: string;
+  /** origin: votes + buttons; crosspost: link only; repost: votes, no buttons. */
+  variant: PostVariant;
+  /** Required for 'origin': the vote buttons' custom IDs carry it. */
+  nominationId?: number;
+  /** Defaults to the nominator's own vote (1 up, 0 down). Ignored for crossposts. */
+  voteCounts?: Votes;
+  reference?: Message | null;
+  contextMessages?: Message[];
+  /** The only users the post may notify. Quoted text never pings. */
+  pingUserIds?: string[];
+}
+
+export interface NominationPost {
+  components: (TextDisplayBuilder | ContainerBuilder)[];
+  files: AttachmentBuilder[];
+  flags: MessageFlags.IsComponentsV2;
+  allowedMentions: MessageMentionOptions;
+}
+
+/** The replied-to message, or null (not a reply, or it was deleted). */
+export async function fetchReplyTarget(message: Message): Promise<Message | null> {
+  if (!message.reference?.messageId) return null;
+  return message.fetchReference().catch(() => null);
+}
+
+export function voteButtonsRow(nominationId: number): ActionRowBuilder<ButtonBuilder> {
+  return new ActionRowBuilder<ButtonBuilder>().addComponents(
+    new ButtonBuilder().setCustomId(`vote_up_${nominationId}`).setLabel('🔥').setStyle(ButtonStyle.Success),
+    new ButtonBuilder().setCustomId(`vote_down_${nominationId}`).setLabel('💩').setStyle(ButtonStyle.Danger)
+  );
+}
+
+const quote = (text: string): string => text.split('\n').map((line) => `> ${line}`).join('\n');
+const nameOf = (message: Message): string => escapeMarkdown(message.author.displayName);
+
+interface Block {
+  message: Message;
+  header: string;
+  body: string;
+  media: CollectedMedia;
+}
+
+function linkText(media: CollectedMedia): string {
+  return media.links.map((l) => `-# ${l}`).join('\n');
+}
+
+function addBlock(container: ContainerBuilder, block: Block): void {
+  container.addSectionComponents(
+    new SectionBuilder()
+      .addTextDisplayComponents(
+        new TextDisplayBuilder().setContent(block.body ? `${block.header}\n${block.body}` : block.header)
+      )
+      .setThumbnailAccessory(new ThumbnailBuilder().setURL(block.message.author.displayAvatarURL()))
+  );
+  if (block.media.galleryItems.length > 0) {
+    container.addMediaGalleryComponents(new MediaGalleryBuilder().addItems(block.media.galleryItems));
+  }
+  if (block.media.fileComponents.length > 0) {
+    container.addFileComponents(block.media.fileComponents);
+  }
+  if (block.media.links.length > 0) {
+    container.addTextDisplayComponents(new TextDisplayBuilder().setContent(linkText(block.media)));
+  }
+}
+
+/**
+ * Builds a nomination post as a Components V2 message: the greeting, then a
+ * gold container with any reply and context messages, the nominated message
+ * with a gallery of its media, and the vote line (plus buttons on origin
+ * posts). Pass the result straight to `channel.send`.
+ */
+export function buildNominationPost(input: NominationPostInput): NominationPost {
+  const { message, greeting, variant } = input;
+  if (variant === 'origin' && input.nominationId === undefined) {
+    throw new Error('Origin nomination posts need a nominationId for the vote buttons.');
+  }
+
+  // Main media first, so it gets the plainest upload names.
+  const mainMedia = collectMedia(message, '', MAX_GALLERY_ITEMS);
+  const otherSources = [
+    ...(input.reference
+      ? [{ message: input.reference, header: `-# ↩️ Replying to **${nameOf(input.reference)}**`, prefix: 'ref-' }]
+      : []),
+    ...(input.contextMessages ?? []).map((m, i) => ({
+      message: m,
+      header: `-# 💬 Context from **${nameOf(m)}**`,
+      prefix: `ctx-${i}-`,
+    })),
+  ];
+  const otherMedia = otherSources.map((s) => collectMedia(s.message, s.prefix, 1));
+
+  const mainHeader = `**${nameOf(message)}** · <t:${Math.floor(message.createdTimestamp / 1000)}:f>`;
+  const votes = variant === 'crosspost' ? null : (input.voteCounts ?? { up_votes: 1, down_votes: 0 });
+  const voteLine = voteLineText(votes, message.url);
+  const overflowLine =
+    mainMedia.overflow > 0 ? `-# +${mainMedia.overflow} more in the [original message](${message.url})` : '';
+
+  // Everything except the message bodies counts against the budget first.
+  const fixed = [
+    greeting,
+    mainHeader,
+    voteLine,
+    overflowLine,
+    linkText(mainMedia),
+    ...otherSources.map((s) => s.header),
+    ...otherMedia.map(linkText),
+  ];
+  const fixedLength = fixed.reduce((n, t) => n + t.length + 1, 0);
+  const fitted = fitText(
+    message.content,
+    otherSources.map((s) => (s.message.content ? quote(s.message.content) : '')),
+    TEXT_BUDGET - fixedLength - TEXT_MARGIN
+  );
+
+  const container = new ContainerBuilder().setAccentColor(Colors.Gold);
+  otherSources.forEach((s, i) => {
+    addBlock(container, { message: s.message, header: s.header, body: fitted.others[i] ?? '', media: otherMedia[i]! });
+  });
+  if (otherSources.length > 0) {
+    container.addSeparatorComponents(new SeparatorBuilder());
+  }
+  addBlock(container, { message, header: mainHeader, body: fitted.main, media: mainMedia });
+  if (overflowLine) {
+    container.addTextDisplayComponents(new TextDisplayBuilder().setContent(overflowLine));
+  }
+  container
+    .addSeparatorComponents(new SeparatorBuilder())
+    .addTextDisplayComponents(new TextDisplayBuilder().setContent(voteLine).setId(VOTE_TEXT_ID));
+  if (variant === 'origin') {
+    container.addActionRowComponents(voteButtonsRow(input.nominationId!));
+  }
+
+  return {
+    components: [new TextDisplayBuilder().setContent(greeting), container],
+    files: [...mainMedia.files, ...otherMedia.flatMap((m) => m.files)],
+    flags: MessageFlags.IsComponentsV2,
+    allowedMentions: { parse: [], users: [...new Set(input.pingUserIds ?? [])] },
+  };
 }
