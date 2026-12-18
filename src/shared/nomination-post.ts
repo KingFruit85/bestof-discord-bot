@@ -1,3 +1,10 @@
+import {
+  AttachmentBuilder,
+  ComponentType,
+  FileBuilder,
+  MediaGalleryItemBuilder,
+  type Message,
+} from 'discord.js';
 import type { Votes } from '#voting';
 
 /** Fixed component id of the vote-count text, so the vote updater can find it. */
@@ -76,7 +83,7 @@ export interface ComponentJson {
 export function withVoteLine<T>(components: readonly T[], text: string): { components: T[]; found: boolean } {
   let found = false;
   const walk = (node: ComponentJson): ComponentJson => {
-    if (node.type === 10 && node.id === VOTE_TEXT_ID) {
+    if (node.type === ComponentType.TextDisplay && node.id === VOTE_TEXT_ID) {
       found = true;
       return { ...node, content: text };
     }
@@ -87,4 +94,72 @@ export function withVoteLine<T>(components: readonly T[], text: string): { compo
   };
   const updated = components.map((c) => walk(c as unknown as ComponentJson) as unknown as T);
   return { components: updated, found };
+}
+
+export interface CollectedMedia {
+  /** Images and videos, in message order, for one media gallery. */
+  galleryItems: MediaGalleryItemBuilder[];
+  /** Audio, shown as file components. */
+  fileComponents: FileBuilder[];
+  /** Re-uploads backing the `attachment://` references above. */
+  files: AttachmentBuilder[];
+  /** Markdown links for files too big to re-upload. */
+  links: string[];
+  /** Images and videos left out because the gallery was full. */
+  overflow: number;
+}
+
+/**
+ * Collects a message's images, videos and audio. Attachments are re-uploaded
+ * (Discord's attachment links expire), up to `maxGalleryItems` images and
+ * videos. Tenor GIFs and link-preview images are added to the gallery by URL.
+ * Other attachment types are ignored.
+ */
+export function collectMedia(message: Message, prefix: string, maxGalleryItems: number): CollectedMedia {
+  const out: CollectedMedia = { galleryItems: [], fileComponents: [], files: [], links: [], overflow: 0 };
+  let index = 0;
+
+  for (const attachment of message.attachments.values()) {
+    const type = attachment.contentType ?? '';
+    const kind = type.startsWith('image/') ? 'image'
+      : type.startsWith('video/') ? 'video'
+      : type.startsWith('audio/') ? 'audio'
+      : null;
+    if (!kind) continue;
+
+    const visual = kind !== 'audio';
+    if (visual && out.galleryItems.length >= maxGalleryItems) {
+      out.overflow++;
+      continue;
+    }
+    if (attachment.size > MAX_MEDIA_ATTACHMENT_BYTES) {
+      out.links.push(`[${kind}](${attachment.url})`);
+      continue;
+    }
+
+    const filename = uniqueFilename(prefix, index++, attachment.name);
+    out.files.push(new AttachmentBuilder(attachment.url).setName(filename));
+    const ref = `attachment://${filename}`;
+    if (visual) {
+      const item = new MediaGalleryItemBuilder().setURL(ref);
+      if (attachment.spoiler) item.setSpoiler(true);
+      out.galleryItems.push(item);
+    } else {
+      out.fileComponents.push(new FileBuilder().setURL(ref));
+    }
+  }
+
+  // Link previews: the URL itself is already in the message text, so only
+  // media worth showing inline is added.
+  for (const embed of message.embeds) {
+    const url = embed.data.type === 'gifv' ? embed.data.video?.url : embed.data.image?.url;
+    if (!url) continue;
+    if (out.galleryItems.length >= maxGalleryItems) {
+      out.overflow++;
+      continue;
+    }
+    out.galleryItems.push(new MediaGalleryItemBuilder().setURL(url));
+  }
+
+  return out;
 }

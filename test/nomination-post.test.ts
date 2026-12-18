@@ -1,8 +1,12 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { Collection, type Attachment, type Embed, type Message } from 'discord.js';
 import {
+  MAX_GALLERY_ITEMS,
+  MAX_MEDIA_ATTACHMENT_BYTES,
   OTHER_TEXT_CAP,
   VOTE_TEXT_ID,
+  collectMedia,
   fitText,
   truncate,
   uniqueFilename,
@@ -82,4 +86,120 @@ test('withVoteLine replaces only the vote text, at any depth, without mutating i
 test('withVoteLine reports when no vote text exists', () => {
   const { found } = withVoteLine([{ type: 10, content: 'x' }], 'new');
   assert.equal(found, false);
+});
+
+function fakeAttachment(overrides: Partial<Attachment>): Attachment {
+  return {
+    name: 'file',
+    url: 'https://cdn.discordapp.com/attachments/1/2/file',
+    contentType: 'application/octet-stream',
+    size: 1024,
+    spoiler: false,
+    ...overrides,
+  } as Attachment;
+}
+
+function attachmentsOf(...list: Attachment[]): Collection<string, Attachment> {
+  const c = new Collection<string, Attachment>();
+  list.forEach((a, i) => c.set(String(i), a));
+  return c;
+}
+
+function fakeMessage(overrides: Partial<Record<keyof Message, unknown>> = {}): Message {
+  return {
+    id: '3',
+    reference: null,
+    content: 'hello world',
+    createdTimestamp: 1700000000000,
+    url: 'https://discord.com/channels/1/2/3',
+    author: {
+      id: '42',
+      displayName: 'Tester',
+      displayAvatarURL: () => 'https://cdn.discordapp.com/avatars/1/a.png',
+    },
+    attachments: new Collection<string, Attachment>(),
+    embeds: [] as Embed[],
+    ...overrides,
+  } as unknown as Message;
+}
+
+const image = (name: string, size = 1024) =>
+  fakeAttachment({ name, contentType: 'image/png', size, url: `https://cdn.discordapp.com/attachments/1/2/${name}` });
+
+test('collectMedia puts every image in the gallery, each with its own upload', () => {
+  const names = ['s7.png', 's6.png', 's5.png', 's4.png', 's3.png', 's2.png', 's1.png'];
+  const media = collectMedia(fakeMessage({ attachments: attachmentsOf(...names.map((n) => image(n))) }), '', MAX_GALLERY_ITEMS);
+
+  assert.equal(media.galleryItems.length, 7);
+  assert.equal(media.files.length, 7);
+  assert.equal(media.overflow, 0);
+  const refs = media.galleryItems.map((i) => i.toJSON().media.url);
+  assert.deepEqual(refs, media.files.map((f) => `attachment://${f.name}`), 'gallery order follows the message');
+});
+
+test('collectMedia stops at the gallery limit and counts the rest', () => {
+  const list = Array.from({ length: 12 }, (_, i) => image(`p${i}.png`));
+  const media = collectMedia(fakeMessage({ attachments: attachmentsOf(...list) }), '', MAX_GALLERY_ITEMS);
+
+  assert.equal(media.galleryItems.length, 10);
+  assert.equal(media.files.length, 10);
+  assert.equal(media.overflow, 2);
+});
+
+test('collectMedia gives duplicate filenames unique upload names', () => {
+  const media = collectMedia(fakeMessage({ attachments: attachmentsOf(image('image.png'), image('image.png')) }), '', 10);
+  const names = media.files.map((f) => f.name);
+  assert.equal(new Set(names).size, 2);
+});
+
+test('collectMedia links oversized files instead of uploading them', () => {
+  const big = image('huge.png', MAX_MEDIA_ATTACHMENT_BYTES + 1);
+  const media = collectMedia(fakeMessage({ attachments: attachmentsOf(big) }), '', 10);
+
+  assert.equal(media.files.length, 0);
+  assert.equal(media.galleryItems.length, 0);
+  assert.deepEqual(media.links, [`[image](${big.url})`]);
+});
+
+test('collectMedia puts videos in the gallery and audio in a file component', () => {
+  const media = collectMedia(
+    fakeMessage({
+      attachments: attachmentsOf(
+        fakeAttachment({ name: 'clip.mp4', contentType: 'video/mp4' }),
+        fakeAttachment({ name: 'voice-message.ogg', contentType: 'audio/ogg' }),
+        fakeAttachment({ name: 'doc.pdf', contentType: 'application/pdf' })
+      ),
+    }),
+    '',
+    10
+  );
+
+  assert.equal(media.galleryItems.length, 1);
+  assert.equal(media.fileComponents.length, 1);
+  assert.equal(media.files.length, 2, 'the pdf is ignored, as before');
+  assert.equal(media.fileComponents[0]!.toJSON().file.url, `attachment://${media.files[1]!.name}`);
+});
+
+test('collectMedia marks spoiler attachments as spoilers in the gallery', () => {
+  const media = collectMedia(fakeMessage({ attachments: attachmentsOf({ ...image('a.png'), spoiler: true } as Attachment) }), '', 10);
+  assert.equal(media.galleryItems[0]!.toJSON().spoiler, true);
+});
+
+test('collectMedia adds Tenor GIFs and link-preview images to the gallery by URL', () => {
+  const media = collectMedia(
+    fakeMessage({
+      embeds: [
+        { data: { type: 'gifv', url: 'https://tenor.com/x', video: { url: 'https://media.tenor.com/x.mp4' } } },
+        { data: { type: 'rich', image: { url: 'https://example.com/pic.png' } } },
+      ] as unknown as Embed[],
+    }),
+    '',
+    10
+  );
+
+  assert.deepEqual(
+    media.galleryItems.map((i) => i.toJSON().media.url),
+    ['https://media.tenor.com/x.mp4', 'https://example.com/pic.png']
+  );
+  assert.equal(media.files.length, 0);
 });
