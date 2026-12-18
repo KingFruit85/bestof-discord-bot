@@ -39,7 +39,7 @@ export class VotingService {
         console.error(`Vote line not found in nomination post ${message.id}.`);
         return;
       }
-      await message.edit({ components, flags: MessageFlags.IsComponentsV2 });
+      await message.edit({ components, flags: MessageFlags.IsComponentsV2, allowedMentions: { parse: [] } });
       return;
     }
 

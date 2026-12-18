@@ -24,6 +24,8 @@ import type { Votes } from '#voting';
 export const VOTE_TEXT_ID = 100;
 /** Discord's limit for one media gallery. */
 export const MAX_GALLERY_ITEMS = 10;
+/** Discord's limit on files in one message. */
+export const MAX_FILES_PER_MESSAGE = 10;
 /** Bots can't re-upload files beyond the non-boosted guild limit. */
 export const MAX_MEDIA_ATTACHMENT_BYTES = 10 * 1024 * 1024;
 /** Discord caps the text of all text components in one V2 message. */
@@ -125,10 +127,20 @@ export interface CollectedMedia {
 /**
  * Collects a message's images, videos and audio. Attachments are re-uploaded
  * (Discord's attachment links expire), up to `maxGalleryItems` images and
- * videos. Tenor GIFs and link-preview images are added to the gallery by URL.
- * Other attachment types are ignored.
+ * videos. Every upload spends from `budget`, which callers share across the
+ * messages of one post (Discord allows `MAX_FILES_PER_MESSAGE` files): once it
+ * is spent, images and videos count as overflow and audio is skipped. At most
+ * `maxAudio` audio files are kept. Tenor GIFs and link-preview images are added
+ * to the gallery by URL and don't use the budget. Other attachment types are
+ * ignored.
  */
-export function collectMedia(message: Message, prefix: string, maxGalleryItems: number): CollectedMedia {
+export function collectMedia(
+  message: Message,
+  prefix: string,
+  maxGalleryItems: number,
+  budget: { files: number } = { files: MAX_FILES_PER_MESSAGE },
+  maxAudio: number = Infinity
+): CollectedMedia {
   const out: CollectedMedia = { galleryItems: [], fileComponents: [], files: [], links: [], overflow: 0 };
   let index = 0;
 
@@ -145,10 +157,17 @@ export function collectMedia(message: Message, prefix: string, maxGalleryItems: 
       out.overflow++;
       continue;
     }
+    if (!visual && out.fileComponents.length >= maxAudio) continue;
     if (attachment.size > MAX_MEDIA_ATTACHMENT_BYTES) {
-      out.links.push(`[${kind}](${attachment.url})`);
+      // Attachment URLs expire, so link the original message instead.
+      out.links.push(`[${kind} too large to re-post: see the original](${message.url})`);
       continue;
     }
+    if (budget.files <= 0) {
+      if (visual) out.overflow++;
+      continue;
+    }
+    budget.files--;
 
     const filename = uniqueFilename(prefix, index++, attachment.name);
     out.files.push(new AttachmentBuilder(attachment.url).setName(filename));
@@ -158,7 +177,9 @@ export function collectMedia(message: Message, prefix: string, maxGalleryItems: 
       if (attachment.spoiler) item.setSpoiler(true);
       out.galleryItems.push(item);
     } else {
-      out.fileComponents.push(new FileBuilder().setURL(ref));
+      const file = new FileBuilder().setURL(ref);
+      if (attachment.spoiler) file.setSpoiler(true);
+      out.fileComponents.push(file);
     }
   }
 
@@ -263,7 +284,8 @@ export function buildNominationPost(input: NominationPostInput): NominationPost 
   }
 
   // Main media first, so it gets the plainest upload names.
-  const mainMedia = collectMedia(message, '', MAX_GALLERY_ITEMS);
+  const budget = { files: MAX_FILES_PER_MESSAGE };
+  const mainMedia = collectMedia(message, '', MAX_GALLERY_ITEMS, budget);
   const otherSources = [
     ...(input.reference
       ? [{ message: input.reference, header: `-# ↩️ Replying to **${nameOf(input.reference)}**`, prefix: 'ref-' }]
@@ -274,7 +296,7 @@ export function buildNominationPost(input: NominationPostInput): NominationPost 
       prefix: `ctx-${i}-`,
     })),
   ];
-  const otherMedia = otherSources.map((s) => collectMedia(s.message, s.prefix, 1));
+  const otherMedia = otherSources.map((s) => collectMedia(s.message, s.prefix, 1, budget, 1));
 
   const mainHeader = `**${nameOf(message)}** · <t:${Math.floor(message.createdTimestamp / 1000)}:f>`;
   const votes = variant === 'crosspost' ? null : (input.voteCounts ?? { up_votes: 1, down_votes: 0 });

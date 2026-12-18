@@ -92,7 +92,7 @@ The vote line has the fixed component id `VOTE_TEXT_ID`. `VotingService.refreshT
 
 V2 text pings, unlike embed text. Every post sets `allowedMentions` to `{ parse: [], users: pingUserIds }`, the users its greeting mentions, so a quoted `@everyone` or mention notifies no one. All text in one V2 message must total 4000 characters (`TEXT_BUDGET`); `fitText` cuts reply and context text first.
 
-Attachments are re-uploaded because Discord's attachment links expire. `uniqueFilename` prefixes an index and replaces characters Discord would rewrite, so `attachment://` references keep matching (pasted screenshots are all `image.png`). Files over `MAX_MEDIA_ATTACHMENT_BYTES` (10 MB) become links. V2 messages have no content, so link previews no longer unfurl; Tenor GIFs and link-preview images go in the gallery by URL.
+Attachments are re-uploaded because Discord's attachment links expire. `uniqueFilename` prefixes an index and replaces characters Discord would rewrite, so `attachment://` references keep matching (pasted screenshots are all `image.png`). Files over `MAX_MEDIA_ATTACHMENT_BYTES` (10 MB) become a link to the original message (attachment URLs expire). Discord allows 10 files per message, so `buildNominationPost` shares one budget (`MAX_FILES_PER_MESSAGE`) across `collectMedia` calls, with the nominated message first; images and videos past it count as overflow and audio is skipped. Reply and context messages keep at most one audio file each. V2 messages have no content, so link previews no longer unfurl; Tenor GIFs and link-preview images go in the gallery by URL.
 
 ### Database
 
@@ -102,4 +102,4 @@ No migration framework — `src/config/schema.sql` is applied idempotently via `
 
 ## Testing
 
-Tests use Node's built-in test runner (`node:test`) with `tsx` for TS support — no Jest/Vitest. Only pure logic is unit-tested (the scheduling picker and cycle threshold, the recap's selection and formatting, nomination post building (media, text budget, vote line), the context picker's label/option builders, and `decideVoteAction`/`activeSourceOf`); anything touching a live `Client` or DB pool is exercised manually. When testing code that takes a discord.js object, prefer faking the minimal shape needed (see `fakeMessage`/`fakeAttachment` in `test/embeds.test.ts`) over instantiating real discord.js classes.
+Tests use Node's built-in test runner (`node:test`) with `tsx` for TS support — no Jest/Vitest. Only pure logic is unit-tested (the scheduling picker and cycle threshold, the recap's selection and formatting, nomination post building (media, text budget, vote line), the context picker's label/option builders, and `decideVoteAction`/`activeSourceOf`); anything touching a live `Client` or DB pool is exercised manually. When testing code that takes a discord.js object, prefer faking the minimal shape needed (see `fakeMessage`/`fakeAttachment` in `test/nomination-post.test.ts`) over instantiating real discord.js classes.

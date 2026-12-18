@@ -2,6 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { Collection, MessageFlags, type Attachment, type Embed, type Message } from 'discord.js';
 import {
+  MAX_FILES_PER_MESSAGE,
   MAX_GALLERY_ITEMS,
   MAX_MEDIA_ATTACHMENT_BYTES,
   OTHER_TEXT_CAP,
@@ -160,7 +161,7 @@ test('collectMedia links oversized files instead of uploading them', () => {
 
   assert.equal(media.files.length, 0);
   assert.equal(media.galleryItems.length, 0);
-  assert.deepEqual(media.links, [`[image](${big.url})`]);
+  assert.deepEqual(media.links, ['[image too large to re-post: see the original](https://discord.com/channels/1/2/3)']);
 });
 
 test('collectMedia puts videos in the gallery and audio in a file component', () => {
@@ -185,6 +186,43 @@ test('collectMedia puts videos in the gallery and audio in a file component', ()
 test('collectMedia marks spoiler attachments as spoilers in the gallery', () => {
   const media = collectMedia(fakeMessage({ attachments: attachmentsOf({ ...image('a.png'), spoiler: true } as Attachment) }), '', 10);
   assert.equal(media.galleryItems[0]!.toJSON().spoiler, true);
+});
+
+test('collectMedia marks spoiler audio as a spoiler file component', () => {
+  const media = collectMedia(
+    fakeMessage({ attachments: attachmentsOf(fakeAttachment({ name: 'a.ogg', contentType: 'audio/ogg', spoiler: true })) }),
+    '',
+    10
+  );
+  assert.equal(media.fileComponents[0]!.toJSON().spoiler, true);
+});
+
+test('collectMedia keeps at most maxAudio audio files', () => {
+  const audio = (n: string) => fakeAttachment({ name: n, contentType: 'audio/ogg' });
+  const media = collectMedia(fakeMessage({ attachments: attachmentsOf(audio('a.ogg'), audio('b.ogg'), audio('c.ogg')) }), '', 1, { files: 10 }, 1);
+  assert.equal(media.fileComponents.length, 1);
+  assert.equal(media.files.length, 1);
+});
+
+test('collectMedia counts images past the file budget as overflow and skips audio', () => {
+  const budget = { files: 2 };
+  const media = collectMedia(
+    fakeMessage({
+      attachments: attachmentsOf(
+        image('a.png'),
+        image('b.png'),
+        image('c.png'),
+        fakeAttachment({ name: 'v.ogg', contentType: 'audio/ogg' })
+      ),
+    }),
+    '',
+    10,
+    budget
+  );
+  assert.equal(media.files.length, 2);
+  assert.equal(media.overflow, 1);
+  assert.equal(media.fileComponents.length, 0);
+  assert.equal(budget.files, 0);
 });
 
 test('collectMedia adds Tenor GIFs and link-preview images to the gallery by URL', () => {
@@ -321,20 +359,27 @@ test('all text stays within the V2 budget even for huge messages', () => {
   assert.ok(total <= TEXT_BUDGET, `total text ${total} exceeds ${TEXT_BUDGET}`);
 });
 
-test('the worst case stays within Discord\'s 40-component limit', () => {
+test('a post never uploads more than the file limit, and the nominated message goes first', () => {
+  const ten = Array.from({ length: 10 }, (_, i) => image(`m${i}.png`));
+  const post = buildNominationPost({
+    message: fakeMessage({ attachments: attachmentsOf(...ten) }),
+    greeting: 'g',
+    variant: 'repost',
+    reference: fakeMessage({ attachments: attachmentsOf(image('r.png')) }),
+    contextMessages: [fakeMessage({ attachments: attachmentsOf(image('c.png')) })],
+  });
+  assert.equal(post.files.length, MAX_FILES_PER_MESSAGE);
+  assert.ok(post.files.every((f) => /^\d+-m\d\.png$/.test(f.name!)), 'only main images are uploaded');
+});
+
+test('the worst case stays within Discord\'s 40-component and 10-file limits', () => {
+  const audio = (n: string) => fakeAttachment({ name: n, contentType: 'audio/ogg' });
+  const big = () => image('big.png', MAX_MEDIA_ATTACHMENT_BYTES + 1);
   const heavy = () =>
-    fakeMessage({
-      attachments: attachmentsOf(
-        image('a.png'),
-        fakeAttachment({ name: 'v.ogg', contentType: 'audio/ogg' }),
-        image('big.png', MAX_MEDIA_ATTACHMENT_BYTES + 1)
-      ),
-    });
+    fakeMessage({ attachments: attachmentsOf(image('a.png'), audio('v.ogg'), big()) });
   const list = Array.from({ length: 12 }, (_, i) => image(`p${i}.png`));
   const post = buildNominationPost({
-    message: fakeMessage({
-      attachments: attachmentsOf(...list, fakeAttachment({ name: 'v.ogg', contentType: 'audio/ogg' }), image('big.png', MAX_MEDIA_ATTACHMENT_BYTES + 1)),
-    }),
+    message: fakeMessage({ attachments: attachmentsOf(...list, audio('v.ogg'), big()) }),
     greeting: 'g',
     variant: 'origin',
     nominationId: 1,
@@ -344,4 +389,36 @@ test('the worst case stays within Discord\'s 40-component limit', () => {
   let count = 0;
   walk(serialise(post), () => { count++; });
   assert.ok(count <= 40, `component count ${count}`);
+  assert.ok(post.files.length <= MAX_FILES_PER_MESSAGE, `file count ${post.files.length}`);
+});
+
+test('several audio files on every message stay within the component and file limits', () => {
+  const audios = () =>
+    attachmentsOf(...['a', 'b', 'c'].map((n) => fakeAttachment({ name: `${n}.ogg`, contentType: 'audio/ogg' })));
+  const post = buildNominationPost({
+    message: fakeMessage({ attachments: audios() }),
+    greeting: 'g',
+    variant: 'origin',
+    nominationId: 1,
+    reference: fakeMessage({ attachments: audios() }),
+    contextMessages: [1, 2, 3].map(() => fakeMessage({ attachments: audios() })),
+  });
+  let count = 0;
+  walk(serialise(post), () => { count++; });
+  assert.ok(count <= 40, `component count ${count}`);
+  assert.ok(post.files.length <= MAX_FILES_PER_MESSAGE, `file count ${post.files.length}`);
+});
+
+test('a context message with several audio files yields one file component', () => {
+  const post = buildNominationPost({
+    message: fakeMessage(),
+    greeting: 'g',
+    variant: 'repost',
+    contextMessages: [
+      fakeMessage({ attachments: attachmentsOf(...['a', 'b', 'c'].map((n) => fakeAttachment({ name: `${n}.ogg`, contentType: 'audio/ogg' }))) }),
+    ],
+  });
+  let files = 0;
+  walk(serialise(post), (n) => { if (n.type === 13) files++; });
+  assert.equal(files, 1);
 });
